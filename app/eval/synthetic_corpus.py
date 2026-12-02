@@ -1,17 +1,18 @@
 """Deterministic generator for a synthetic policy corpus built to stress
 two-stage retrieval, plus its eval set.
 
-Why synthetic, and why this shape: the 8 real policy docs are topically
-distinct, so vector search already ceilings on them (accuracy@5 = 100%)
-and a reranker has no headroom to prove itself. Reranking earns its keep
-when the candidate set contains *near-duplicate distractors* -- documents
-that are semantically almost identical except for one discriminating
-entity. This corpus manufactures exactly that: each "family" is one
-policy template instantiated over ~20 entities (product types, scenarios,
-countries), so every doc in a family reads nearly the same to an
-embedding model, and only a cross-encoder reading query+document together
-reliably separates them. That is the honest place to measure what rerank
-buys -- not a toy set where the first stage never errs.
+Why synthetic, and why this shape: it tests the hypothesis that
+*near-duplicate distractors* -- documents semantically almost identical
+except for one discriminating entity -- give a reranker headroom. Each
+"family" is one policy template instantiated over ~20 entities (product
+types, scenarios, countries), so every doc in a family reads nearly the
+same to an embedding model.
+
+The hypothesis failed: reranking changed nothing here, because each
+query names its entity verbatim and voyage-3 already ranks on it. The
+reranker's measured win came from the real contract corpus instead,
+where confusable articles differ in a condition the query only implies.
+This set stays as the documented case where reranking does not help.
 
 Fully deterministic (no LLM, no randomness): reproducible, free, and
 unaffected by API credit. It is DEMO/benchmark data -- clearly labelled

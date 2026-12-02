@@ -9,8 +9,9 @@ DEFAULT_K = 5
 class EvalCaseResult(BaseModel):
     query: str
     expected_slug: str
+    also_accept: list[str] = []  # other documents that also correctly answer it
     retrieved_slugs: list[str]  # in rank order, best match first
-    rank: int | None  # 1-indexed rank of the expected doc; None if not in top-k
+    rank: int | None  # 1-indexed rank of the first acceptable doc; None if none in top-k
     top_similarity: float
 
 
@@ -38,22 +39,30 @@ async def run_retrieval_eval(k: int = DEFAULT_K, rerank: bool | None = None) -> 
     for case in EVAL_CASES:
         hits = await search_knowledge(case["query"], match_count=k, rerank=rerank)
         retrieved_slugs = [hit["document_slug"] for hit in hits]
-
-        rank = None
-        if case["expected_slug"] in retrieved_slugs:
-            rank = retrieved_slugs.index(case["expected_slug"]) + 1
+        also_accept = case.get("also_accept", [])
 
         cases.append(
             EvalCaseResult(
                 query=case["query"],
                 expected_slug=case["expected_slug"],
+                also_accept=also_accept,
                 retrieved_slugs=retrieved_slugs,
-                rank=rank,
+                rank=rank_of_first_acceptable(retrieved_slugs, {case["expected_slug"], *also_accept}),
                 top_similarity=hits[0]["similarity"] if hits else 0.0,
             )
         )
 
     return EvalReport(metrics=_compute_metrics(cases), cases=cases)
+
+
+def rank_of_first_acceptable(retrieved_slugs: list[str], acceptable: set[str]) -> int | None:
+    """1-indexed rank of the first retrieved document that correctly
+    answers the query, or None if none made the top-k. Several chunks of
+    the same document can appear; only the first acceptable one counts."""
+    for i, slug in enumerate(retrieved_slugs, start=1):
+        if slug in acceptable:
+            return i
+    return None
 
 
 def _compute_metrics(cases: list[EvalCaseResult]) -> EvalMetrics:

@@ -92,72 +92,91 @@ cost, the model picking arbitrarily). With 8 seed tours this never bites;
 synthetic tours (`--count 90`, removable with `--clear`) so the
 many-match behavior can actually be exercised at scale.
 
+### Real policy corpus: the official 定型化契約範本
+
+The knowledge base isn't only hand-written. It also holds all 37 articles
+of 交通部觀光署's official **國外旅遊定型化契約範本** (112-09-15
+version) -- the standard-form contract Taiwanese travel agencies sign
+with travelers. `app/scripts/build_contract_corpus.py` downloads the
+official PDF from the Executive Yuan site and `app/rag/contract_parser.py`
+splits it into one record per article (`data/contracts/foreign_group_tour.json`,
+committed like `tours.json` so seeding never depends on the government
+site being up). The article is the chunk: a contract's natural semantic
+unit is the clause, not a fixed-size window.
+
+PDF extraction glues some article headers onto the previous sentence and
+splits others across lines, so the parser recognizes headers anywhere
+but only accepts the next number in sequence -- which also filters out
+in-body cross-references like 「依第十三條之約定」 -- and fails loudly if
+an article can't be parsed instead of silently truncating everything
+after it.
+
+Connecting real policy surfaced real conflicts with the hand-written
+agency policies. `cancellation.md` refunds 40% at 7-14 days before
+departure, while contract article 13 caps the traveler's penalty at 30%
+anywhere from 2 to 20 days out; `payment.md` wants the balance 21 days
+before departure, article 5 says 3 days before or at the briefing. In
+Taiwan an agency's terms may not be less favorable to the traveler than
+the template, so the invented policies were not compliant (a third,
+`force-majeure.md`, substituted vouchers where article 14 requires a
+refund of the balance). All three were rewritten to follow the contract
+and cite the article they implement, so the knowledge base no longer
+holds two contradictory answers to the same refund question. The
+retrieval eval accepts either source wherever both genuinely answer a
+question.
+
 ### Two-stage retrieval (vector → rerank)
 
 `search_knowledge` retrieves a wide candidate set by vector similarity
 (`rerank_candidate_count`, default 20), then reranks it down to the
 caller's `match_count` with a Voyage cross-encoder
 (`app/rag/rerank.py`). A cross-encoder reads query and document
-*together*, so it separates near-duplicate distractors that pure
-embedding cosine ranks almost tied -- the exact failure mode behind the
-eval set's one real miss (`因為疫情取消行程,費用會退嗎?`, where
-`force-majeure` sits at 0.513 vs `cancellation` at 0.522 on pure
-vector). The metadata pre-filter above fixes that case by requiring the
-caller to know the topic bucket in advance; reranking fixes it without
-that, by actually reading the candidates. Toggleable
-(`rerank_enabled`), and the retrieval eval can score the same queries
-both ways in one run -- `app/scripts/rerank_eval_compare.py`.
+*together*, so it separates documents that pure embedding cosine ranks
+almost tied. Toggleable (`rerank_enabled`), and the retrieval eval can
+score the same queries both ways in one run --
+`app/scripts/rerank_eval_compare.py`.
 
-**Measured on the real eval set (`rerank_eval_compare.py`, same 16
-queries scored both ways in one run):**
+**Measured on the 50-case eval set (same queries scored both ways in
+one run):**
 
 | | rerank off | rerank on |
 |---|---|---|
-| Accuracy@1 | 0.938 | **1.000** |
-| MRR | 0.969 | **1.000** |
+| Accuracy@1 | 0.900 | **0.980** |
+| Accuracy@3 / @5 | 0.980 | **1.000** |
+| MRR | 0.937 | **0.990** |
 
-Exactly one case moved: the force-majeure near-miss, rank 2 → 1. That is
-the honest extent of it on 8 documents -- reranking fixes the single
-genuine semantic near-miss and touches nothing else (accuracy@3/@5 were
-already 100% and stayed there). On a 16-case set that one fix reads as
-+6.2% @1, but it is one case, not a broad "+6% from reranking" -- the
-headroom was a single confusable pair all along.
+Five contract questions moved to rank 1 with reranking -- article 6
+(not paying the fee) wasn't in the vector top 5 at all; articles 8, 9,
+23 and 29 were ranked 2nd or 3rd behind topically adjacent articles.
+Reranking also moved one case the wrong way: 「因為疫情取消行程,費用會退嗎?」
+drops from 1 to 2, because the refund policy names 疫情 explicitly (only
+to redirect to the force-majeure policy) and the cross-encoder takes the
+bait. That is the single miss with reranking on, kept in the set as an
+honest residual rather than reworded until it passes.
 
-Where reranking does *not* help is just as informative, and measured too:
-a 160-document synthetic benchmark of near-duplicate docs (below) showed
-**zero** change from reranking. The distinction the two results draw
-together: a cross-encoder earns its keep on genuine *semantic* confusion
-(force-majeure vs cancellation, where both discuss refunds and the query
-names neither), not on mere near-duplication where the discriminating
-term is already in the query for the embedding model to latch onto.
+How the corpus changed the picture is part of the result. With only the
+original 16 cases, reranking moved exactly one case (93.8% → 100% @1).
+With the contract added but the hand-written policies still contradicting
+it, vector-only scored 82% and reranking added 16 points, mostly by
+separating near-identical articles such as 12 (the agency cancels) vs 13
+(the traveler cancels). After the policies were rewritten to follow the
+contract, they cover more of the same ground in plainer language,
+vector-only rose to 90%, and the reranker's gain shrank to 8 points. The
+reranker matters most when the corpus holds documents that differ in a
+condition the query only implies; better source documents shrink that
+gap from the other side.
 
-To probe reranking at scale there's a dedicated synthetic benchmark:
-`app/eval/synthetic_corpus.py` deterministically generates ~160 docs
-across 8 "families" -- each family is one policy template instantiated
-over ~20 entities (product types, scenarios, countries), so every doc in
-a family reads nearly identically to an embedding model and differs only
-by one discriminating entity. It lives in its own table
-(`synthetic_policy_chunks`), never mixed into the real knowledge base, is
-clearly labelled synthetic, and is generated without an LLM
-(deterministic, reproducible, free). Seed it with
-`app/scripts/seed_synthetic.py`, then measure rerank off vs on with
-`app/scripts/synthetic_rerank_benchmark.py`.
-
-**Measured result (40 queries, 160 docs): reranking changed nothing --
-accuracy@1/@3/@5 and MRR were all 1.000 with reranking both off and on,
-in every one of the 8 clusters.** This falsified the hypothesis that near-
-duplicate documents are enough to give a reranker headroom. The reason is
-visible in a single probe: when the query names the discriminating entity
-verbatim (`「國內團」出發前 10 天取消...` → the `國內團` refund doc),
-voyage-3 already ranks the right doc first by a clear margin (0.73 vs the
-next sibling's 0.68), so there is nothing left for the cross-encoder to
-fix. The honest takeaway: a reranker earns its keep under *lexical
-mismatch* -- when a query is semantically about the right doc but shares
-fewer surface terms with it than with a distractor (paraphrase, synonym,
-or the discriminator buried in long text) -- not from near-duplication
-alone. This benchmark doesn't manufacture that condition, so it reports a
-genuine null result rather than a tuned-until-it-wins number; building the
-harder lexical-mismatch variant is the natural next step.
+Where reranking does *not* help is measured too. A 160-document
+synthetic benchmark of near-duplicates (`app/eval/synthetic_corpus.py`,
+its own `synthetic_policy_chunks` table, generated deterministically
+without an LLM; seed with `app/scripts/seed_synthetic.py`, run
+`app/scripts/synthetic_rerank_benchmark.py`) showed **zero** change: each
+synthetic query names its discriminating entity verbatim
+(`「國內團」出發前 10 天取消...`), and voyage-3 already ranks on it (0.73
+vs the next sibling's 0.68). Together the two results pin down when a
+cross-encoder earns its keep: when documents differ in a condition the
+query only implies (who cancels, before vs during the trip), not when
+the deciding term is already in the query.
 
 ### Metadata design (`policy_chunks.tags`) and hand vs. AI tagging
 
@@ -360,6 +379,7 @@ db/
 data/
   tours.json        8 seed tours (structured fields + itinerary)
   policies/         8 hand-written policy documents (source for RAG)
+  contracts/        official 國外旅遊定型化契約範本, one record per article (source for RAG)
 tests/
 Dockerfile          multi-stage uv build -- see "Private deployment" above
 docker-compose.yml  backend + frontend + self-hosted Postgres+pgvector
@@ -382,7 +402,7 @@ three layers that each catch a different failure mode:
 
 | Layer | Endpoint / script | What it catches | Live result |
 |---|---|---|---|
-| **Retrieval** | `GET /eval/retrieval`, `app/scripts/run_eval.py` | Wrong document ranked first even though the right one exists | Accuracy@1 93.8%, @3/@5 100%, MRR 0.969 (16 cases) |
+| **Retrieval** | `GET /eval/retrieval`, `app/scripts/run_eval.py` | Wrong document ranked first even though the right one exists | Accuracy@1 98%, @3/@5 100%, MRR 0.990 with rerank; 90% / 0.937 without (50 cases over 8 policies + 37 contract articles) |
 | **Generation** | `GET /eval/generation`, `app/scripts/run_generation_eval.py` | Hallucination (Faithfulness) and answering the wrong question (Answer Relevancy) -- Ragas-style LLM-as-a-Judge, Haiku as judge | Faithfulness 0.996, Answer Relevancy 0.629 vs. 0.291 mismatched-pair baseline (24 cases) |
 | **Tool selection** | `GET /eval/tool-selection`, dataset in `app/eval/tool_selection_dataset.py` | Routing mistakes: wrong tool, missing tool, or an unnecessary tool call the first two layers can't see | Exact-match 19/19, precision/recall 1.0 (19 cases) |
 

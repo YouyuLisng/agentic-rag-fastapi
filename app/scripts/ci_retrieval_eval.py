@@ -3,9 +3,9 @@
 haven't regressed past a floor and exits non-zero if they have, so a
 broken retrieval query/embedding/schema change fails the build instead
 of shipping silently. Floors sit well below the documented baseline
-(93.8% / 100% / 100% / 0.969 MRR on the 16-case eval set, see README)
-so normal fluctuation doesn't false-positive -- only a real regression
-should trip this.
+(98% / 100% / 100% / 0.990 MRR on the 50-case eval set with reranking
+on, see README) so normal fluctuation doesn't false-positive -- only a
+real regression should trip this.
 
 Retrieval is the one eval layer cheap and deterministic enough (pure
 embedding calls, no agent turns) to gate every push/PR on -- see

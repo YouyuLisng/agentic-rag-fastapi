@@ -67,10 +67,55 @@ POLICY_TAGS: dict[str, list[str]] = {
 }
 
 
+# Topic tags for the official contract's articles, in the same vocabulary
+# as POLICY_TAGS so filter_tags works across both. Every article also gets
+# 定型化契約; articles not listed here carry only that.
+CONTRACT_TAGS: dict[int, list[str]] = {
+    4: ["行前準備"],
+    5: ["付款", "訂金"],
+    6: ["付款"],
+    8: ["付款"],
+    9: ["付款"],
+    10: ["退款"],
+    11: ["簽證", "證件"],
+    12: ["退款"],
+    13: ["退訂", "退款"],
+    14: ["退訂", "退款"],
+    15: ["不可抗力", "退款"],
+    17: ["證件"],
+    26: ["不可抗力"],
+    29: ["退款"],
+    31: ["保險", "理賠"],
+}
+
+
+def contract_records() -> list[tuple[str, str, str, int, list[str]]]:
+    """One record per article of each official contract in
+    data/contracts/ -- the article is the contract's natural chunk, so it
+    isn't run through chunk_markdown. The heading stays in the embedded
+    text because the article title is its strongest topic signal."""
+    records: list[tuple[str, str, str, int, list[str]]] = []
+    for path in sorted((DATA_DIR / "contracts").glob("*.json")):
+        contract = json.loads(path.read_text(encoding="utf-8"))
+        for art in contract["articles"]:
+            n = art["number"]
+            heading = f"第{n}條（{art['title']}）"
+            records.append(
+                (
+                    f"contract-art-{n:02d}",
+                    f"{contract['contract']} {heading}",
+                    f"{heading}\n{art['body']}",
+                    0,
+                    ["定型化契約", *CONTRACT_TAGS.get(n, [])],
+                )
+            )
+    return records
+
+
 async def seed_policies(conn) -> None:
     md_files = sorted((DATA_DIR / "policies").glob("*.md"))
 
-    records: list[tuple[str, str, str, int]] = []  # slug, title, content, chunk_index
+    records: list[tuple[str, str, str, int, list[str]]] = []  # slug, title, content, chunk_index, tags
     for path in md_files:
         text = path.read_text(encoding="utf-8").strip()
         lines = text.splitlines()
@@ -82,22 +127,28 @@ async def seed_policies(conn) -> None:
             body = text
 
         for i, chunk in enumerate(chunk_markdown(body)):
-            records.append((path.stem, title, chunk, i))
+            records.append((path.stem, title, chunk, i, POLICY_TAGS.get(path.stem, [])))
+
+    contract = contract_records()
+    records.extend(contract)
 
     embeddings = await embed_documents([r[2] for r in records])
 
     async with conn.cursor() as cur:
         await cur.execute("delete from policy_chunks")
-        for (slug, title, content, idx), embedding in zip(records, embeddings, strict=True):
+        for (slug, title, content, idx, tags), embedding in zip(records, embeddings, strict=True):
             await cur.execute(
                 """
                 insert into policy_chunks (document_slug, title, content, chunk_index, embedding, tags)
                 values (%s, %s, %s, %s, %s, %s)
                 """,
-                (slug, title, content, idx, embedding, POLICY_TAGS.get(slug, [])),
+                (slug, title, content, idx, embedding, tags),
             )
     await conn.commit()
-    print(f"Seeded {len(records)} policy chunks from {len(md_files)} documents.")
+    print(
+        f"Seeded {len(records)} policy chunks: {len(records) - len(contract)} from {len(md_files)} "
+        f"hand-written documents + {len(contract)} official contract articles."
+    )
 
 
 async def main() -> None:

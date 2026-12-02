@@ -1,9 +1,14 @@
-"""The scale benchmark the 8-document eval set can't be: runs the
-synthetic eval set (app/eval/synthetic_corpus.py) against ~160 docs of
-near-duplicate distractors, with reranking off vs on, and reports the
-before/after. This is where a cross-encoder reranker is supposed to
-actually win -- the first stage has real competition here, unlike the
-real knowledge base where it already ceilings.
+"""Runs the synthetic eval set (app/eval/synthetic_corpus.py) against ~160
+near-duplicate docs with reranking off vs on, and reports the
+before/after.
+
+Measured result: no change (accuracy@1 1.000 both ways). It was built on
+the hypothesis that near-duplicates alone give a reranker headroom; they
+don't when the query names the discriminating entity verbatim, because
+the embedding model already latches onto it. Rerank's measured win is on
+the real contract corpus instead (90% -> 98% @1), where articles differ
+in one condition the query only implies. Kept as the documented boundary
+case of when reranking does not help.
 
 Prereq: seed the synthetic table first --
     uv run python -m app.scripts.seed_synthetic

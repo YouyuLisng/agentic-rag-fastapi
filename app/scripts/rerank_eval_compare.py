@@ -3,18 +3,15 @@ eval set (app/eval/dataset.py) once with reranking off (pure vector) and
 once with it on (vector -> Voyage cross-encoder), and diffs the metrics
 plus every case whose rank changed.
 
-Honest expectation, stated up front: on this 8-document knowledge base
-the first stage already ceilings (accuracy@5 = 100%, MRR ~0.97), so the
-aggregate barely moves -- there's almost no headroom for a reranker to
-win back. The point of this script is not a fake +X%; it's to (a) show
-the two-stage pipeline works and is measured, and (b) surface the one
-place rerank actually earns its keep here: the 疫情取消 -> force-majeure
-near-miss, a semantically-near distractor (force-majeure 0.513 vs
-cancellation 0.522 on pure vector) that a cross-encoder reading
-query+document together can separate where embedding cosine can't. That
-same case is fixed a different way by the metadata pre-filter
-(app/scripts/metadata_filter_demo.py); rerank fixes it without the
-caller needing to know the topic bucket in advance.
+The knowledge base mixes 8 hand-written policies with the 37 articles of
+the official 國外旅遊定型化契約範本, several of which are near-identical
+except for one decisive condition (article 12 vs 13: who cancels). That
+is where a cross-encoder reading query+document together separates what
+embedding cosine ranks almost tied -- measured on the 50-case set as
+accuracy@1 90% -> 98%. The per-case diff shows exactly which confusable
+pairs it fixed, and the focus case (疫情取消 -> force-majeure) tracks the
+near-miss the metadata pre-filter demo (app/scripts/metadata_filter_demo.py)
+fixes a different way -- rerank needs no topic bucket known in advance.
 
 Run: `uv run python -m app.scripts.rerank_eval_compare`
 """
