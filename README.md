@@ -267,6 +267,23 @@ uv run python -m app.scripts.chat_cli "退訂政策是什麼?"
 uv run python -m app.scripts.chat_cli_langchain "退訂政策是什麼?"
 ```
 
+## Hosted demo: keeping free tiers awake
+
+The public demo runs the backend on Render's free tier (`render.yaml`)
+against a free Supabase project, and both go to sleep when idle: Render
+spins the service down after ~15 minutes, and Supabase pauses an
+inactive project, after which every query fails until it's manually
+restored. `.github/workflows/keepalive.yml` hits `/health` every 10
+minutes during Taiwan daytime; since `/health` runs `SELECT 1` through
+the pool, one request keeps both awake. Overnight the backend is allowed
+to sleep, which keeps it well inside Render's free instance-hours.
+
+Set the backend's URL once as a repository variable:
+
+```bash
+gh variable set BACKEND_URL --body "https://<your-service>.onrender.com"
+```
+
 ## Private deployment (Docker)
 
 The setup above depends on Supabase for Postgres. For an actual private
